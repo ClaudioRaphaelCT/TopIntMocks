@@ -1,0 +1,14 @@
+cat << 'EOF' > .gitignore
+# IDE JetBrains / PyCharm
+.idea/
+
+# Ambiente virtual Python
+.venv/
+
+# Cache Python
+__pycache__/
+*.py[cod]
+
+# Arquivos temporários do Excel
+~$*
+EOF
