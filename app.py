@@ -1,6 +1,9 @@
+import hashlib
 import json
+import logging
 import mimetypes
 import re
+from threading import Event, Lock, Thread
 from pathlib import Path
 from typing import Any
 
@@ -9,6 +12,7 @@ from jsonpath_ng.ext import parse as parse_jsonpath
 
 
 PLACEHOLDER = re.compile(r"\$\{([^}]+)\}")
+SUPPORTED_METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "TRACE", "CONNECT"]
 
 
 def _validate_rule(rule: dict[str, Any], section: str, config_path: Path) -> None:
@@ -64,6 +68,76 @@ def _load_configurations(config_dir: Path) -> tuple[Path, dict[str, list[tuple[P
             routes.setdefault(endpoint, []).append((config_path, request_config))
 
     return root, routes
+
+
+def _configuration_fingerprint(config_root: Path) -> tuple[tuple[str, str], ...]:
+    return tuple(
+        (path.name, hashlib.sha256(path.read_bytes()).hexdigest())
+        for path in sorted(config_root.glob("*.json"))
+    )
+
+
+class ConfigurationStore:
+    def __init__(self, config_dir: str | Path, reload_interval: float | None) -> None:
+        self.root = Path(config_dir).resolve()
+        if reload_interval is not None and reload_interval <= 0:
+            raise ValueError("reload_interval deve ser maior que zero ou None")
+
+        fingerprint_before_load = _configuration_fingerprint(self.root)
+        _, self._routes = _load_configurations(self.root)
+        self._fingerprint = _configuration_fingerprint(self.root)
+        if fingerprint_before_load != self._fingerprint:
+            self._fingerprint = fingerprint_before_load
+
+        self._lock = Lock()
+        self._stop_event = Event()
+        self._thread: Thread | None = None
+        self._reload_interval = reload_interval
+        if reload_interval is not None:
+            self._thread = Thread(target=self._watch, name="mock-config-watcher", daemon=True)
+            self._thread.start()
+
+    def get_routes(self) -> dict[str, list[tuple[Path, dict[str, Any]]]]:
+        with self._lock:
+            return self._routes
+
+    def stop(self) -> None:
+        self._stop_event.set()
+        if self._thread is not None:
+            self._thread.join(timeout=max(self._reload_interval or 0, 1) + 1)
+
+    def _watch(self) -> None:
+        failed_fingerprint: tuple[tuple[str, str], ...] | None = None
+        while not self._stop_event.wait(self._reload_interval):
+            try:
+                fingerprint = _configuration_fingerprint(self.root)
+            except OSError:
+                logging.getLogger(__name__).exception("Falha ao verificar arquivos de configuração")
+                continue
+
+            with self._lock:
+                if fingerprint == self._fingerprint:
+                    failed_fingerprint = None
+                    continue
+            if fingerprint == failed_fingerprint:
+                continue
+
+            try:
+                _, routes = _load_configurations(self.root)
+                if _configuration_fingerprint(self.root) != fingerprint:
+                    continue
+            except (OSError, ValueError):
+                failed_fingerprint = fingerprint
+                logging.getLogger(__name__).exception(
+                    "Configuração inválida; mantendo a última versão carregada"
+                )
+                continue
+
+            with self._lock:
+                self._routes = routes
+                self._fingerprint = fingerprint
+            failed_fingerprint = None
+            logging.getLogger(__name__).info("Configurações recarregadas de %s", self.root)
 
 
 def _match_rules(rules: list[dict[str, Any]], source: Any) -> dict[str, Any] | None:
@@ -155,56 +229,88 @@ def _substitute(value: Any, variables: dict[str, Any]) -> Any:
     return PLACEHOLDER.sub(replace, value)
 
 
-def create_app(config_dir: str | Path = "./config") -> Flask:
-    app = Flask(__name__)
-    config_root, routes = _load_configurations(Path(config_dir))
+def create_app(config_dir: str | Path = "./config", reload_interval: float | None = 1.0) -> Flask:
+    app = Flask(__name__, static_folder=None)
+    configurations = ConfigurationStore(config_dir, reload_interval)
     data_root = (Path(__file__).resolve().parent / "data").resolve()
 
-    for index, (endpoint, request_configs) in enumerate(routes.items()):
-        methods = sorted({item[1]["method"] for item in request_configs})
+    app.extensions["mock_configuration_store"] = configurations
 
-        def handler(configs: list[tuple[Path, dict[str, Any]]] = request_configs) -> Response:
-            for config_path, request_config in configs:
-                if request.method != request_config["method"]:
-                    continue
+    def dispatch(endpoint_path: str = "") -> Response:
+        endpoint = f"/{endpoint_path}" if endpoint_path else "/"
+        routes = configurations.get_routes()
+        request_configs = routes.get(endpoint)
+        if request_configs is None:
+            return jsonify(error="Endpoint não encontrado"), 404
 
-                headers = _match_rules(request_config.get("headers", []), request.headers)
-                if headers is None:
-                    continue
-                parameters = _match_rules(request_config.get("parameters", []), request.args)
-                if parameters is None:
-                    continue
-                payload = _match_payload(request_config.get("payload", []))
-                if payload is None:
-                    continue
+        configured_methods = {item[1]["method"] for item in request_configs}
+        allowed_methods = configured_methods | {"OPTIONS"}
+        if "GET" in configured_methods:
+            allowed_methods.add("HEAD")
+        if request.method == "OPTIONS" and "OPTIONS" not in configured_methods:
+            response = Response(status=204)
+            response.headers["Allow"] = ", ".join(sorted(allowed_methods))
+            return response
+        if request.method not in configured_methods:
+            response = jsonify(error="Método não permitido")
+            response.status_code = 405
+            response.headers["Allow"] = ", ".join(sorted(allowed_methods))
+            return response
 
-                variables = {"parameters": parameters, "payload": payload, **headers}
-                response_config = request_config["response"]
-                if isinstance(response_config, str) and response_config.startswith("file://"):
-                    relative_path = _substitute(response_config[len("file://"):], variables)
-                    response_path = (data_root / relative_path).resolve()
-                    if not response_path.is_relative_to(data_root):
-                        return jsonify(error="Caminho de arquivo de resposta inválido"), 400
-                    try:
-                        data = response_path.read_bytes()
-                    except OSError:
-                        return jsonify(error=f"Arquivo de resposta configurado não encontrado. {response_path}"), 404
-                    content_type = mimetypes.guess_type(response_path.name)[0] or "application/octet-stream"
-                    return Response(data, mimetype=content_type, status=request_config.get("status_code", 200))
+        for config_path, request_config in request_configs:
+            if request.method != request_config["method"]:
+                continue
 
-                if not isinstance(response_config, dict):
-                    return jsonify(error="Configuração de resposta inválida"), 500
-                status_code = request_config.get("status_code", 200)
-                body = _substitute(response_config.get("body"), variables)
-                response = jsonify(body)
-                response.status_code = status_code
-                for header in response_config.get("headers", []):
-                    response.headers[header["name"]] = _substitute(header.get("value", ""), variables)
-                return response
+            headers = _match_rules(request_config.get("headers", []), request.headers)
+            if headers is None:
+                continue
+            parameters = _match_rules(request_config.get("parameters", []), request.args)
+            if parameters is None:
+                continue
+            payload = _match_payload(request_config.get("payload", []))
+            if payload is None:
+                continue
 
-            return jsonify(error="Nenhuma configuração corresponde à requisição"), 400
+            variables = {"parameters": parameters, "payload": payload, **headers}
+            response_config = request_config["response"]
+            if isinstance(response_config, str) and response_config.startswith("file://"):
+                relative_path = _substitute(response_config[len("file://"):], variables)
+                response_path = (data_root / relative_path).resolve()
+                if not response_path.is_relative_to(data_root):
+                    return jsonify(error="Caminho de arquivo de resposta inválido"), 400
+                try:
+                    data = response_path.read_bytes()
+                except OSError:
+                    return jsonify(error=f"Arquivo de resposta configurado não encontrado. {response_path}"), 404
+                content_type = mimetypes.guess_type(response_path.name)[0] or "application/octet-stream"
+                return Response(data, mimetype=content_type, status=request_config.get("status_code", 200))
 
-        app.add_url_rule(endpoint, f"configured_mock_{index}", handler, methods=methods)
+            if not isinstance(response_config, dict):
+                return jsonify(error="Configuração de resposta inválida"), 500
+            status_code = response_config.get("status_code", request_config.get("status_code", 200))
+            body = _substitute(response_config.get("body"), variables)
+            response = jsonify(body)
+            response.status_code = status_code
+            for header in response_config.get("headers", []):
+                response.headers[header["name"]] = _substitute(header.get("value", ""), variables)
+            return response
+
+        return jsonify(error="Nenhuma configuração corresponde à requisição"), 400
+
+    app.add_url_rule(
+        "/",
+        "configured_mock_root",
+        dispatch,
+        methods=SUPPORTED_METHODS,
+        provide_automatic_options=False,
+    )
+    app.add_url_rule(
+        "/<path:endpoint_path>",
+        "configured_mock_path",
+        dispatch,
+        methods=SUPPORTED_METHODS,
+        provide_automatic_options=False,
+    )
 
     return app
 

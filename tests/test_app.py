@@ -1,5 +1,6 @@
 import json
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -34,8 +35,9 @@ class ConfiguredMockTests(unittest.TestCase):
                 },
             ],
         }
-        (self.config_dir / "example.json").write_text(json.dumps(config), encoding="utf-8")
-        self.client = create_app(self.config_dir).test_client()
+        self.config_file = self.config_dir / "example.json"
+        self.config_file.write_text(json.dumps(config), encoding="utf-8")
+        self.client = create_app(self.config_dir, reload_interval=None).test_client()
 
     def tearDown(self) -> None:
         self.temp_dir.cleanup()
@@ -56,6 +58,33 @@ class ConfiguredMockTests(unittest.TestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.get_json(), {"output": "Hello, World!"})
+
+    def test_reloads_changed_endpoint_without_restarting_app(self) -> None:
+        app = create_app(self.config_dir, reload_interval=0.05)
+        client = app.test_client()
+        config = json.loads(self.config_file.read_text(encoding="utf-8"))
+        config["endpoint"] = "/api/updated"
+        config["requests"][0]["status_code"] = 203
+        config["requests"][0]["response"]["body"] = {"updated": True}
+        temporary_file = self.config_file.with_suffix(".tmp")
+        temporary_file.write_text(json.dumps(config), encoding="utf-8")
+        temporary_file.replace(self.config_file)
+
+        try:
+            deadline = time.monotonic() + 2
+            response = None
+            while time.monotonic() < deadline:
+                response = client.post("/api/updated?kind=demo", json={"mock_type": "widget"})
+                if response.status_code == 203:
+                    break
+                time.sleep(0.02)
+
+            self.assertIsNotNone(response)
+            self.assertEqual(response.status_code, 203)
+            self.assertEqual(response.get_json(), {"updated": True})
+            self.assertEqual(client.post("/api/example?kind=demo", json={"mock_type": "widget"}).status_code, 404)
+        finally:
+            app.extensions["mock_configuration_store"].stop()
 
 
 if __name__ == "__main__":

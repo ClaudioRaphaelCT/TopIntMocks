@@ -40,10 +40,12 @@ docker compose up --build
 
 No Bash ou WSL, use `MOCK_PORT=8080 docker compose up --build`. Encerre o serviço com `docker compose down`.
 
-O `Dockerfile` também copia `config/` e `data/` para a imagem; os volumes do Compose fazem com que os arquivos locais sejam usados durante a execução. As configurações de endpoint são carregadas quando o app inicia, então reinicie o serviço após alterá-las. Os arquivos de resposta são lidos a cada requisição e podem ser atualizados em `data/` sem reconstruir a imagem.
+O `Dockerfile` também copia `config/` e `data/` para a imagem; os volumes do Compose fazem com que os arquivos locais sejam usados durante a execução. O app verifica mudanças nos arquivos `*.json` de configuração a cada segundo e atualiza os endpoints sem reiniciar o serviço, incluindo arquivos adicionados ou removidos. Se um arquivo alterado estiver inválido, a última configuração válida continua ativa até que o JSON seja corrigido. Os arquivos de resposta são lidos a cada requisição e podem ser atualizados em `data/` sem reconstruir a imagem.
 
 Cada arquivo define um `endpoint` e uma lista de `requests`. As regras aceitam `type: "exact"` para comparação literal ou `type: "variable"` com regex opcional. A ausência de `optional` significa que a regra é obrigatória. Parâmetros vêm da query string; regras `exact` de payload comparam o corpo bruto, e variáveis de payload aceitam `model: "json"` e um caminho JSONPath que deve encontrar exatamente um valor.
 
 Placeholders podem referenciar valores capturados, por exemplo `${Authorization}`, `${parameters.kind}` e `${payload.mock_type}`. Uma resposta `file://` é lida relativamente à pasta `data` ao lado de `app.py`, independentemente do diretório de execução. Por exemplo, `file://./response-pagina_${parameters.pagina}.json` procura o arquivo `data/response-pagina_1.json` quando `pagina=1`. Caminhos que escapem da pasta `data` são rejeitados. Se várias regras do mesmo método e endpoint existirem, a primeira que corresponder será usada.
 
 Execute os testes com `python -m unittest discover -s tests`.
+
+O intervalo pode ser alterado ao criar a aplicação, por exemplo `create_app("./config", reload_interval=2)`. Use `reload_interval=None` para desabilitar a verificação periódica.
