@@ -1,0 +1,79 @@
+{
+  "_comment": "Exemplo de configuração de mocks para a API.",
+  "endpoint": "/api/example",
+  "description": "Exemplo de endpoint configurável.",
+  "requests": [
+    {
+      "method": "POST",
+      "headers": [
+        {
+          "type": "variable",
+          "name": "Authorization",
+          "validation": "Bearer [A-Za-z0-9-]{32}",
+          "optional": true
+        }
+      ],
+      "parameters": [
+        {
+          "type": "exact",
+          "name": "mock_name",
+          "value": "string",
+          "optional": true
+        },
+        {
+          "type": "variable",
+          "name": "mock_type",
+          "validation": "\\w+"
+        }
+      ],
+      "payload": [
+        {
+          "type": "exact",
+          "name": "full_payload",
+          "value": "todo_conteudo_do_payload",
+          "optional": true
+        },
+        {
+          "type": "variable",
+          "model": "json",
+          "path": "$.mock_type",
+          "name": "mock_type",
+          "validation": "\\w+"
+        }
+      ],
+      "status_code": 200,
+      "response": {
+        "description": "Resposta de sucesso do mock.",
+        "headers": [
+          {
+            "name": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": [
+          {
+            "Authorization": "${Authorization}",
+            "parameter mock_type": "${parameters.mock_type}",
+            "payload mock_type": "${payload.mock_type}"
+          }
+        ]
+      }
+    },
+    {
+      "method": "GET",
+      "parameters": [
+        {
+          "type": "variable",
+          "name": "pagina"
+        }
+      ],
+      "response": "file://./response-pagina_${parameters.pagina}.json"
+    },
+    {
+      "method": "PUT",
+      "status_code": 201,
+      "response": {
+      }
+    }
+  ]
+}
