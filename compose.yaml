@@ -1,0 +1,9 @@
+services:
+  mock-point:
+    build: .
+    ports:
+      - "${MOCK_PORT:-5000}:5000"
+    volumes:
+      - ./config:/app/config:ro
+      - ./data:/app/data:ro
+    restart: unless-stopped

@@ -1,0 +1,49 @@
+# Mock Point
+
+Servidor HTTP que cria endpoints a partir de arquivos JSON.
+
+## Executar
+
+```bash
+python -m pip install -r requirements.txt
+python app.py
+```
+
+Por padrão, o servidor lê os arquivos `*.json` da pasta `./config` e escuta em `http://localhost:5000`. Para usar outra pasta, importe `create_app` e passe seu caminho:
+
+```python
+from app import create_app
+
+app = create_app("./minhas-configuracoes")
+app.run(port=5000)
+```
+
+## Executar em container
+
+Com Docker Compose, construa e inicie o serviço na raiz do projeto:
+
+```bash
+docker compose up --build
+```
+
+O serviço fica disponível em `http://localhost:5000`. O Compose publica a porta interna `5000` e monta as pastas locais como somente leitura:
+
+- `./config` em `/app/config`, com os arquivos de configuração dos endpoints.
+- `./data` em `/app/data`, com os arquivos usados nas respostas `file://`.
+
+Para publicar em outra porta, defina `MOCK_PORT`. No PowerShell:
+
+```powershell
+$env:MOCK_PORT = "8080"
+docker compose up --build
+```
+
+No Bash ou WSL, use `MOCK_PORT=8080 docker compose up --build`. Encerre o serviço com `docker compose down`.
+
+O `Dockerfile` também copia `config/` e `data/` para a imagem; os volumes do Compose fazem com que os arquivos locais sejam usados durante a execução. As configurações de endpoint são carregadas quando o app inicia, então reinicie o serviço após alterá-las. Os arquivos de resposta são lidos a cada requisição e podem ser atualizados em `data/` sem reconstruir a imagem.
+
+Cada arquivo define um `endpoint` e uma lista de `requests`. As regras aceitam `type: "exact"` para comparação literal ou `type: "variable"` com regex opcional. A ausência de `optional` significa que a regra é obrigatória. Parâmetros vêm da query string; regras `exact` de payload comparam o corpo bruto, e variáveis de payload aceitam `model: "json"` e um caminho JSONPath que deve encontrar exatamente um valor.
+
+Placeholders podem referenciar valores capturados, por exemplo `${Authorization}`, `${parameters.kind}` e `${payload.mock_type}`. Uma resposta `file://` é lida relativamente à pasta `data` ao lado de `app.py`, independentemente do diretório de execução. Por exemplo, `file://./response-pagina_${parameters.pagina}.json` procura o arquivo `data/response-pagina_1.json` quando `pagina=1`. Caminhos que escapem da pasta `data` são rejeitados. Se várias regras do mesmo método e endpoint existirem, a primeira que corresponder será usada.
+
+Execute os testes com `python -m unittest discover -s tests`.
