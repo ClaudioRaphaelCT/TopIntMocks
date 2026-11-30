@@ -5,7 +5,9 @@ import time
 import unittest
 from pathlib import Path
 
-from app import create_app
+import pandas as pd
+
+from src.app import create_app
 
 
 class ConfiguredMockTests(unittest.TestCase):
@@ -60,6 +62,34 @@ class ConfiguredMockTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.get_json(), {"output": "Hello, World!"})
 
+    def write_workbook(self, endpoint: str) -> None:
+        pd.DataFrame([{
+            "EndPoint": endpoint,
+            "Metodo": "POST",
+            "Parametro": "",
+            "Valor Parametro": "",
+            "Request Body": "",
+            "Protocolo": "HTTP",
+            "Response": '{"origin":"excel"}',
+            "STATUS CODE": 209,
+        }]).to_excel(self.config_dir / "Mocks.xlsx", index=False)
+
+    def test_spreadsheet_takes_priority_over_json_endpoint(self) -> None:
+        self.write_workbook("/api/example")
+
+        response = self.client.post("/api/example?kind=demo", json={"mock_type": "widget"})
+
+        self.assertEqual(response.status_code, 209)
+        self.assertEqual(response.get_json(), {"origin": "excel"})
+
+    def test_json_endpoint_is_used_when_spreadsheet_does_not_define_path(self) -> None:
+        self.write_workbook("/api/from-excel")
+
+        response = self.client.post("/api/example?kind=demo", json={"mock_type": "widget"})
+
+        self.assertEqual(response.status_code, 202)
+        self.assertEqual(response.get_json(), {"parameter": "demo", "payload": "widget"})
+
     def test_application_logger_emits_info_messages(self) -> None:
         app = create_app(self.config_dir, reload_interval=None)
 
@@ -69,7 +99,7 @@ class ConfiguredMockTests(unittest.TestCase):
             app.extensions["mock_configuration_store"].stop()
 
     def test_reloads_changed_endpoint_without_restarting_app(self) -> None:
-        with self.assertLogs("app", level="INFO") as captured:
+        with self.assertLogs("src.app", level="INFO") as captured:
             app = create_app(self.config_dir, reload_interval=0.05)
             client = app.test_client()
             config = json.loads(self.config_file.read_text(encoding="utf-8"))
@@ -109,7 +139,7 @@ class ConfiguredMockTests(unittest.TestCase):
         temporary_file.write_text("", encoding="utf-8")
 
         try:
-            with self.assertLogs("app", level="WARNING") as captured:
+            with self.assertLogs("src.app", level="WARNING") as captured:
                 temporary_file.replace(self.config_file)
                 deadline = time.monotonic() + 2
                 while not captured.output and time.monotonic() < deadline:

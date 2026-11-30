@@ -6,13 +6,13 @@ Servidor HTTP que cria endpoints a partir de arquivos JSON.
 
 ```bash
 python -m pip install -r requirements.txt
-python app.py
+python src/app.py
 ```
 
 Por padrão, o servidor lê os arquivos `*.json` da pasta `./config` e escuta em `http://localhost:5000`. Para usar outra pasta, importe `create_app` e passe seu caminho:
 
 ```python
-from app import create_app
+from src.app import create_app
 
 app = create_app("./minhas-configuracoes")
 app.run(port=5000)
@@ -44,7 +44,9 @@ O `Dockerfile` também copia `config/` e `data/` para a imagem; os volumes do Co
 
 Cada arquivo define um `endpoint` e uma lista de `requests`. As regras aceitam `type: "exact"` para comparação literal ou `type: "variable"` com regex opcional. A ausência de `optional` significa que a regra é obrigatória. Parâmetros vêm da query string; regras `exact` de payload comparam o corpo bruto, e variáveis de payload aceitam `model: "json"` e um caminho JSONPath que deve encontrar exatamente um valor.
 
-Placeholders podem referenciar valores capturados, por exemplo `${Authorization}`, `${parameters.kind}` e `${payload.mock_type}`. Uma resposta `file://` é lida relativamente à pasta `data` ao lado de `app.py`, independentemente do diretório de execução. Por exemplo, `file://./response-pagina_${parameters.pagina}.json` procura o arquivo `data/response-pagina_1.json` quando `pagina=1`. Caminhos que escapem da pasta `data` são rejeitados. Se várias regras do mesmo método e endpoint existirem, a primeira que corresponder será usada.
+Se existir `config/mock.xlsx` ou o arquivo legado `config/Mocks.xlsx`, os endpoints definidos nele têm prioridade sobre os endpoints JSON correspondentes. A planilha precisa das colunas `EndPoint`, `Metodo`, `STATUS CODE` e `Response`; também pode usar `Parametro`, `Valor Parametro`, `Request Body` e `Protocolo`. Caminhos que não estejam declarados na planilha continuam sendo resolvidos pelos arquivos JSON. Sem a planilha, o app usa normalmente os JSONs.
+
+Placeholders podem referenciar valores capturados, por exemplo `${Authorization}`, `${parameters.kind}` e `${payload.mock_type}`. Uma resposta `file://` é lida relativamente à pasta `data` na raiz do projeto, independentemente do diretório de execução. Por exemplo, `file://./response-pagina_${parameters.pagina}.json` procura o arquivo `data/response-pagina_1.json` quando `pagina=1`. Caminhos que escapem da pasta `data` são rejeitados. Se várias regras do mesmo método e endpoint existirem, a primeira que corresponder será usada.
 
 Execute os testes com `python -m unittest discover -s tests`.
 

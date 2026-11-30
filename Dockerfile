@@ -9,7 +9,7 @@ COPY requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt \
     && useradd --create-home --uid 10001 appuser
 
-COPY --chown=appuser:appuser app.py ./app.py
+COPY --chown=appuser:appuser src ./src
 COPY --chown=appuser:appuser config ./config
 COPY --chown=appuser:appuser data ./data
 
@@ -17,4 +17,4 @@ USER appuser
 
 EXPOSE 5000
 
-CMD ["python", "app.py"]
+CMD ["python", "src/app.py"]

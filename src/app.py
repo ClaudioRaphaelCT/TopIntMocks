@@ -9,6 +9,7 @@ from typing import Any
 
 from flask import Flask, Response, jsonify, request
 from jsonpath_ng.ext import parse as parse_jsonpath
+import pandas as pd
 
 
 PLACEHOLDER = re.compile(r"\$\{([^}]+)\}")
@@ -255,16 +256,102 @@ def _substitute(value: Any, variables: dict[str, Any]) -> Any:
     return PLACEHOLDER.sub(replace, value)
 
 
+def _spreadsheet_response(
+    workbook_paths: tuple[Path, ...],
+    data_root: Path,
+    endpoint_path: str,
+    logger: logging.Logger,
+) -> tuple[bool, Response | None]:
+    workbook_path = next((path for path in workbook_paths if path.is_file()), None)
+    if workbook_path is None:
+        return False, None
+
+    try:
+        mocks = pd.read_excel(workbook_path).fillna("")
+        mocks.columns = mocks.columns.astype(str).str.strip()
+        required_columns = {"EndPoint", "Metodo", "STATUS CODE", "Response"}
+        missing_columns = required_columns - set(mocks.columns)
+        if missing_columns:
+            raise ValueError(f"Colunas ausentes: {', '.join(sorted(missing_columns))}")
+        endpoint_rows = mocks[
+            mocks["EndPoint"].astype(str).str.strip("/") == endpoint_path.strip("/")
+        ]
+    except Exception as error:
+        logger.warning("Não foi possível carregar a planilha %s: %s", workbook_path, error)
+        response = jsonify(error=f"Não foi possível carregar a planilha {workbook_path}: {error}")
+        response.status_code = 500
+        return True, response
+
+    if endpoint_rows.empty:
+        return False, None
+
+    method = request.method.upper()
+    body = request.get_json(silent=True)
+    if body is None:
+        body = {}
+
+    for _, row in endpoint_rows.iterrows():
+        if str(row["Metodo"]).strip().upper() != method:
+            continue
+
+        parameter = str(row.get("Parametro", "")).strip()
+        expected_parameter = str(row.get("Valor Parametro", "")).strip()
+        if parameter and request.args.get(parameter) != expected_parameter:
+            continue
+
+        expected_body = str(row.get("Request Body", "")).strip()
+        if method in {"POST", "PUT"} and expected_body and json.loads(expected_body) != body:
+            continue
+
+        protocol = str(row.get("Protocolo", "HTTP"))
+        response_content = str(row["Response"]).strip()
+        if protocol.strip().upper() == "FILE":
+            response_path = Path(response_content)
+            if not response_path.is_absolute():
+                response_path = data_root / response_path
+            response_content = json.dumps(
+                json.loads(response_path.read_text(encoding="utf-8")),
+                ensure_ascii=False,
+            )
+        else:
+            response_content = json.dumps(json.loads(response_content), ensure_ascii=False)
+
+        return True, Response(
+            response_content,
+            status=int(row["STATUS CODE"]),
+            mimetype="application/json",
+        )
+
+    response = jsonify(error="Mock nao encontrado")
+    response.status_code = 404
+    return True, response
+
+
 def create_app(config_dir: str | Path = "./config", reload_interval: float | None = 1.0) -> Flask:
     app = Flask(__name__, static_folder=None)
     app.logger.setLevel(logging.INFO)
-    configurations = ConfigurationStore(config_dir, reload_interval, app.logger)
-    data_root = (Path(__file__).resolve().parent / "data").resolve()
+    config_root = Path(config_dir).resolve()
+    configurations = ConfigurationStore(config_root, reload_interval, app.logger)
+    data_root = (Path(__file__).resolve().parent.parent / "data").resolve()
+    workbook_paths = (config_root / "mock.xlsx", config_root / "Mocks.xlsx")
 
     app.extensions["mock_configuration_store"] = configurations
 
     def dispatch(endpoint_path: str = "") -> Response:
         endpoint = f"/{endpoint_path}" if endpoint_path else "/"
+        try:
+            spreadsheet_handled, spreadsheet_response = _spreadsheet_response(
+                workbook_paths,
+                data_root,
+                endpoint_path,
+                app.logger,
+            )
+        except Exception as error:
+            app.logger.warning("Erro ao processar mock da planilha para %s: %s", endpoint, error)
+            return jsonify(error=str(error)), 500
+        if spreadsheet_handled:
+            return spreadsheet_response
+
         routes = configurations.get_routes()
         request_configs = routes.get(endpoint)
         if request_configs is None:
