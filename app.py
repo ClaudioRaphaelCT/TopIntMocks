@@ -84,13 +84,21 @@ def _configuration_fingerprint(config_root: Path) -> tuple[tuple[str, str], ...]
 
 
 class ConfigurationStore:
-    def __init__(self, config_dir: str | Path, reload_interval: float | None) -> None:
+    def __init__(
+        self,
+        config_dir: str | Path,
+        reload_interval: float | None,
+        logger: logging.Logger | None = None,
+    ) -> None:
         self.root = Path(config_dir).resolve()
+        self.logger = logger or logging.getLogger(__name__)
         if reload_interval is not None and reload_interval <= 0:
             raise ValueError("reload_interval deve ser maior que zero ou None")
 
         fingerprint_before_load = _configuration_fingerprint(self.root)
         _, self._routes = _load_configurations(self.root)
+        for endpoint in sorted(self._routes):
+            self.logger.info("Endpoint registrado: %s", endpoint)
         self._fingerprint = _configuration_fingerprint(self.root)
         if fingerprint_before_load != self._fingerprint:
             self._fingerprint = fingerprint_before_load
@@ -118,7 +126,7 @@ class ConfigurationStore:
             try:
                 fingerprint = _configuration_fingerprint(self.root)
             except OSError as error:
-                logging.getLogger(__name__).warning(
+                self.logger.warning(
                     "Não foi possível verificar os arquivos de configuração em %s: %s",
                     self.root,
                     error,
@@ -138,7 +146,7 @@ class ConfigurationStore:
                     continue
             except (OSError, ValueError) as error:
                 failed_fingerprint = fingerprint
-                logging.getLogger(__name__).warning(
+                self.logger.warning(
                     "Não foi possível carregar as configurações; mantendo a última "
                     "versão válida. %s",
                     error,
@@ -146,10 +154,16 @@ class ConfigurationStore:
                 continue
 
             with self._lock:
+                previous_endpoints = set(self._routes)
+                current_endpoints = set(routes)
                 self._routes = routes
                 self._fingerprint = fingerprint
             failed_fingerprint = None
-            logging.getLogger(__name__).info("Configurações recarregadas de %s", self.root)
+            for endpoint in sorted(current_endpoints - previous_endpoints):
+                self.logger.info("Endpoint registrado: %s", endpoint)
+            for endpoint in sorted(previous_endpoints - current_endpoints):
+                self.logger.info("Endpoint removido: %s", endpoint)
+            self.logger.info("Configurações recarregadas de %s", self.root)
 
 
 def _match_rules(rules: list[dict[str, Any]], source: Any) -> dict[str, Any] | None:
@@ -243,7 +257,8 @@ def _substitute(value: Any, variables: dict[str, Any]) -> Any:
 
 def create_app(config_dir: str | Path = "./config", reload_interval: float | None = 1.0) -> Flask:
     app = Flask(__name__, static_folder=None)
-    configurations = ConfigurationStore(config_dir, reload_interval)
+    app.logger.setLevel(logging.INFO)
+    configurations = ConfigurationStore(config_dir, reload_interval, app.logger)
     data_root = (Path(__file__).resolve().parent / "data").resolve()
 
     app.extensions["mock_configuration_store"] = configurations
