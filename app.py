@@ -43,8 +43,14 @@ def _load_configurations(config_dir: Path) -> tuple[Path, dict[str, list[tuple[P
     for config_path in sorted(root.glob("*.json")):
         try:
             config = json.loads(config_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as error:
-            raise ValueError(f"Não foi possível ler {config_path}: {error}") from error
+        except json.JSONDecodeError as error:
+            raise ValueError(
+                f"JSON inválido em {config_path}, linha {error.lineno}, "
+                f"coluna {error.colno}: {error.msg}"
+            ) from None
+        except OSError as error:
+            detail = error.strerror or str(error)
+            raise ValueError(f"Não foi possível ler o arquivo {config_path}: {detail}") from None
 
         endpoint = config.get("endpoint") if isinstance(config, dict) else None
         requests = config.get("requests") if isinstance(config, dict) else None
@@ -111,8 +117,12 @@ class ConfigurationStore:
         while not self._stop_event.wait(self._reload_interval):
             try:
                 fingerprint = _configuration_fingerprint(self.root)
-            except OSError:
-                logging.getLogger(__name__).exception("Falha ao verificar arquivos de configuração")
+            except OSError as error:
+                logging.getLogger(__name__).warning(
+                    "Não foi possível verificar os arquivos de configuração em %s: %s",
+                    self.root,
+                    error,
+                )
                 continue
 
             with self._lock:
@@ -126,10 +136,12 @@ class ConfigurationStore:
                 _, routes = _load_configurations(self.root)
                 if _configuration_fingerprint(self.root) != fingerprint:
                     continue
-            except (OSError, ValueError):
+            except (OSError, ValueError) as error:
                 failed_fingerprint = fingerprint
-                logging.getLogger(__name__).exception(
-                    "Configuração inválida; mantendo a última versão carregada"
+                logging.getLogger(__name__).warning(
+                    "Não foi possível carregar as configurações; mantendo a última "
+                    "versão válida. %s",
+                    error,
                 )
                 continue
 
@@ -316,4 +328,4 @@ def create_app(config_dir: str | Path = "./config", reload_interval: float | Non
 
 
 if __name__ == "__main__":
-    create_app().run(host="0.0.0.0", port=5000, debug=False)
+    create_app(reload_interval=10.0).run(host="0.0.0.0", port=5000, debug=False)

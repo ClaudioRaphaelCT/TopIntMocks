@@ -86,6 +86,29 @@ class ConfiguredMockTests(unittest.TestCase):
         finally:
             app.extensions["mock_configuration_store"].stop()
 
+    def test_invalid_json_logs_friendly_error_without_traceback(self) -> None:
+        app = create_app(self.config_dir, reload_interval=0.05)
+        temporary_file = self.config_file.with_suffix(".tmp")
+        temporary_file.write_text("", encoding="utf-8")
+
+        try:
+            with self.assertLogs("app", level="WARNING") as captured:
+                temporary_file.replace(self.config_file)
+                deadline = time.monotonic() + 2
+                while not captured.output and time.monotonic() < deadline:
+                    time.sleep(0.02)
+
+            log_message = "\n".join(captured.output)
+            self.assertIn("Não foi possível carregar as configurações", log_message)
+            self.assertIn("JSON inválido", log_message)
+            self.assertIn("linha 1, coluna 1", log_message)
+            self.assertNotIn("Traceback", log_message)
+            self.assertEqual(app.test_client().post(
+                "/api/example?kind=demo", json={"mock_type": "widget"}
+            ).status_code, 202)
+        finally:
+            app.extensions["mock_configuration_store"].stop()
+
 
 if __name__ == "__main__":
     unittest.main()

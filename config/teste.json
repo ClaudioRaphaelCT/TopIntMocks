@@ -1,0 +1,24 @@
+{
+    "endpoint": "/teste",
+    "description": "Exemplo de endpoint configurável.",
+    "requests": [
+        {
+            "method": "GET",
+            "response": {
+                "status_code": 200,
+                "description": "Resposta de sucesso do mock.",
+                "headers": [
+                    {
+                        "name": "Content-Type",
+                        "value": "text/plain"
+                    }
+                ],
+                "body": [
+                    {
+                        "message": "Tested again!"
+                    }
+                ]
+            }
+        }
+    ]
+}
